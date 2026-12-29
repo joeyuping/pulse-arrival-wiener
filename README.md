@@ -129,8 +129,9 @@ tests/               pytest; data-dependent tests skip when the strict cohort is
 
 ## Limitations
 
-- Trained and validated on finger PPG only: a clinical oximeter during surgery and a finger clip on healthy young
-  adults. Wrist PPG, older ambulatory adults and free-living recordings were not studied.
+- Trained on finger PPG only: a clinical oximeter during surgery and a finger clip on healthy young adults. Wrist PPG was tested
+  on one daily-life dataset (PPG-DaLiA), where the validity gate kept 31% of each window. Older ambulatory adults and long-term
+  free-living recordings were not studied.
 - Accuracy depends on the training population's jitter-to-HRV ratio (see above).
 - While walking, PAW was not shown to beat a constant.
 - In irregular rhythms PAW treats genuine irregularity as jitter. The causal form flags such windows; report their
