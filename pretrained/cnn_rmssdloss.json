@@ -1,0 +1,19 @@
+{
+  "model": "cnn_rmssdloss",
+  "architecture": "5 dilated Conv1d layers (k=5, d=1,2,4,8,16, 32 ch, GELU) + 1x1 head; 20,833 parameters",
+  "input": "ibi (1, 1, n_beats): per-beat PPG IBI (ms) of one ~300 s segment, minus segment median, / 50; first beat = 0",
+  "output": "deviation (1, n_beats): predicted beat-time deviation / 20 ms; corrected_time = ppg_time - 20*deviation/1000",
+  "training_data": "data/strict_clean427 (427 VitalDB segments, 207,777 beats), all segments",
+  "training": "Adam lr 3e-3, cosine, 60 epochs, batch 64, 256-beat crops (stride 128), Huber + 2.0 * |RMSSD(corrected) - RMSSD(ECG)| / 20",
+  "cv_5fold_after_adaptive_median3": {
+    "rmssd_mae_ms": 1.465,
+    "sdnn_mae_ms": 0.445,
+    "mean_hr_mae_bpm": 0.0093,
+    "pnn50_mae_pct": 0.104
+  },
+  "cv_5fold_learned_stage_beat_time_rmse_ms": 8.86,
+  "trained_with": {
+    "torch": "2.12.0+cpu",
+    "numpy": "2.4.2"
+  }
+}
