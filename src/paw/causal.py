@@ -31,7 +31,7 @@ def causal(model: PAW, t_s: np.ndarray, lag: int = 3, memory: int = 120, refresh
         z = (np.r_[interval_statistics(t_s[a - m:a + 1]), model.fill] - model.z_mean) / model.z_std * model.use
         b = model.base + model.W @ z
         r1, r2 = np.tanh(b[0]), np.tanh(b[1])
-        p = Parameters(r1 * (1 - r2), r2, float(np.exp(np.clip(b[2], -3, 11))), np.array([np.exp(np.clip(b[3] + model.offset, -3, 9))]), np.zeros(1))
+        p = Parameters(r1 * (1 - r2), r2, float(np.exp(np.clip(b[2], -3, 11))), np.array([np.exp(np.clip(b[3], -3, 9))]), np.zeros(1))
         K, _, v = _gain(m, p, lag)
         for e in range(a, min(a + refresh, n)):
             w = x[e - m + 1:e + 1]

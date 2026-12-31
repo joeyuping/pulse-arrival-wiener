@@ -72,7 +72,7 @@ python reproduce.py              # everything from the raw data, about three hou
 | Training, both outputs | `benchmarks/train.py` |
 | HRV of all methods (NeuroKit2) | `benchmarks/score.py` |
 | Tests of the model, examples | `benchmarks/theory.py`, `benchmarks/examples.py` |
-| Causal form, adaptation, computing time | `benchmarks/extras.py` |
+| Causal form, computing time | `benchmarks/extras.py` |
 | Tables, figures, numbers | `benchmarks/paper.py` |
 
 The CNN and the calibrated linear model come from <https://github.com/joeyuping/PPG-beat-timing-correction>; `results/scores.csv.gz` holds
@@ -88,7 +88,7 @@ Not yet run end to end from freshly downloaded raw data: the published numbers s
 
 ```
 src/paw/model.py      the filter: parameters, beat times, HRV train, training
-src/paw/causal.py     causal form;  adapt.py  adaptation without ECG (did not help in the paper)
+src/paw/causal.py     causal form for pulse times
 src/paw/shape.py      pulse landmarks and shape;  pairing.py  heartbeats and pulses;  recording.py  training data
 src/paw/correct.py    waveform or pulse times -> beats and HRV;  cli.py  command line
 ```

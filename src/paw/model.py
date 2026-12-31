@@ -162,7 +162,6 @@ class PAW:
 
     def __init__(self, kind: str = "full", seed: int = 42, epochs: int = 20, batch: int = 32, weight_decay: float = 0.0):
         self.kind, self.seed, self.epochs, self.batch, self.weight_decay = kind, seed, epochs, batch, weight_decay
-        self.offset = 0.0                                        # added to log s2 (auto-adaptation)
 
     @property
     def shape(self):
@@ -178,7 +177,7 @@ class PAW:
         b = self.base + self.W @ z
         r1, r2 = np.tanh(b[0]), np.tanh(b[1])
         n = len(train.times_s)
-        ls, late = np.full(n, b[3] + self.offset), np.zeros(n)
+        ls, late = np.full(n, b[3]), np.zeros(n)
         if KINDS[self.kind][1]:
             ls = ls + (unusualness(train.shape) - self.u_mean) / self.u_std @ self.w
         if KINDS[self.kind][0]:
@@ -268,13 +267,12 @@ class PAW:
 
     # ----------------------------------------------------------------------------------------------------- files
     def save(self, path):
-        np.savez(path, kind=self.kind, offset=self.offset, **{k: getattr(self, k) for k in self.ARRAYS})
+        np.savez(path, kind=self.kind, **{k: getattr(self, k) for k in self.ARRAYS})
 
     @classmethod
     def load(cls, path):
         with np.load(path) as z:
             m = cls(str(z["kind"]))
-            m.offset = float(z["offset"])
             for k in cls.ARRAYS:
                 setattr(m, k, z[k])
         return m

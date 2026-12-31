@@ -4,10 +4,9 @@ import numpy as np
 import pytest
 
 from paw import PAW, Parameters, correct_beats, correct_ppg
-from paw.adapt import training_free_log_rho
 from paw.causal import causal
 from paw.cli import main
-from paw.model import _innovations, ar2_rmssd2, hrv_train, mmse, unusualness
+from paw.model import _innovations, hrv_train, mmse, unusualness
 
 
 def model_matrices(p, m):
@@ -58,16 +57,6 @@ def test_calibrated_power_gives_the_expected_variability(case):
     p, S, N, D, X = case
     g = [hrv_train(x, p, np.ones(len(x), bool))[1] for x in X[:100]]
     assert abs(np.median(g) - 0.5) < 0.06                        # 1/2 when the model holds
-
-
-def test_training_free_rho():
-    rng, m = np.random.default_rng(2), 400
-    for s2 in (2.0, 60.0):
-        p = Parameters(1.2, -0.5, 30.0, np.full(m + 1, s2), np.zeros(m + 1))
-        S, N, _ = model_matrices(p, m)
-        X = rng.multivariate_normal(np.zeros(m), S + N, 15)
-        e = np.median([training_free_log_rho(x, np.ones(m, bool)) for x in X])
-        assert abs(e - np.log(6 * s2 / ar2_rmssd2(1.2, -0.5, 30.0))) < 0.8
 
 
 def test_unusualness_flags_the_odd_pulse():

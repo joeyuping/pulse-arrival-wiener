@@ -64,14 +64,14 @@ class Surgery:
         return np.percentile([np.nanmedian(x[i]) for i in self.boot], [2.5, 97.5])
 
 
-def wearable(d, s, adapt):
+def wearable(d, s):
     """Median RMSSD error per subject and method, with a constant from the other subjects in the same activity."""
     d = d[d.set == s]
     r = d[d.model == "raw"].set_index("rec")
     c = r.reset_index().assign(model="constant")
+    c["pos_rms"] = np.nan
     c["rmssd"] = [r[(r["sub"] != x["sub"]) & (r.act == x.act)].rmssd_ref.median() for _, x in c.iterrows()]
-    a = [adapt[(adapt.set == s) & (adapt.kind == k)].assign(model=f"{k} {o}", rmssd=lambda x, o=o: x[o]) for k in ("intervals", "full") for o in ("others", "own")]
-    d = pd.concat([d, c, *a])
+    d = pd.concat([d, c])
     d = d.assign(b=(d.rmssd / d.rmssd_ref - 1) * 100)
     d["e"] = d.b.abs()
     return d.groupby(["sub", "model"]).e.median().unstack(), d
@@ -108,16 +108,18 @@ W_ROWS = (("raw", "Uncorrected PRV"), ("constant", "Constant$^{a}$"), ("median3"
 
 
 def table_wearable(W):
-    (F, f), (G, _) = W["finger clip"], W["wrist"]
+    (F, f), (G, g) = W["finger clip"], W["wrist"]
     A = {a: f[f.act == a].groupby("model").e.median() for a in ("sit", "walk", "run")}
+    T = [x.groupby(["sub", "model"]).pos_rms.median().unstack().median() for x in (f, g)]
     names = [r[0] for r in W_ROWS[4:]]
-    val = {m: [F[m].median(), *(A[a][m] for a in A), G[m].median()] for m in [r[0] for r in W_ROWS if r]}
-    best = [min(val[m][i] for m in names) for i in range(5)]
-    L = [r"\begin{tabular}{@{}lccccc@{}}", r"\toprule", r" & \multicolumn{4}{c}{Finger clip, 22 adults} & Wrist, \\", r"\cmidrule(lr){2-5}",
-         r"Method & all & sit & walk & run & 15 adults \\", r"\midrule"]
+    val = {m: [F[m].median(), *(A[a][m] for a in A), G[m].median(), T[0].get(m, np.nan), T[1].get(m, np.nan)] for m in [r[0] for r in W_ROWS if r]}
+    best = [min(val[m][i] for m in names) for i in range(7)]
+    L = [r"\begin{tabular}{@{}lccccccc@{}}", r"\toprule", r" & \multicolumn{5}{c}{RMSSD error (\%)} & \multicolumn{2}{c}{Beat time (ms)} \\", r"\cmidrule(lr){2-6}\cmidrule(l){7-8}",
+         r" & \multicolumn{4}{c}{Finger clip} & Wrist & Finger & Wrist \\", r"\cmidrule(lr){2-5}", r"Method & all & sit & walk & run & & clip & \\", r"\midrule"]
     for r in W_ROWS:
-        L.append(r"\midrule \multicolumn{6}{@{}l}{\emph{Trained on surgery only}} \\" if r is None else f"{r[1]} & " + " & ".join(
-            bold(v, best[i], "{:.0f}") if r[0] in names else f"{v:.0f}" for i, v in enumerate(val[r[0]])) + r" \\")
+        L.append(r"\midrule \multicolumn{8}{@{}l}{\emph{Trained on surgery only}} \\" if r is None else f"{r[1]} & " + " & ".join(
+            "---" if np.isnan(v) else bold(v, best[i], "{:.0f}" if i < 5 else "{:.1f}") if r[0] in names else ("{:.0f}" if i < 5 else "{:.1f}").format(v)
+            for i, v in enumerate(val[r[0]])) + r" \\")
     return "\n".join(L + [r"\bottomrule", r"\end{tabular}"])
 
 
@@ -141,6 +143,9 @@ def numbers(S, W, d) -> str:
     if all(m in e for m in s3):
         x = np.log(pd.concat([S.v["rmssd"][m] for m in s3], axis=1))
         o.append(f"  three seeds: {', '.join(f'{e[m].median():.1f}%' for m in s3)}; spread of one patient's RMSSD between seeds, median {100 * x.std(axis=1).median():.2f}%")
+    b = S.v["pos_rms"]
+    o.append("  beat-time error of full PAW against others, Holm-adjusted p: " + ", ".join(f"{m} {q_:.2g}" for m, q_ in zip([*BLACK, *(m for m in PAW if m != main), "raw"], holm(
+        [paired(b[main], b[m]) for m in [*BLACK, *(m for m in PAW if m != main), "raw"]]))))
     q = pd.qcut(S.ref.rmssd_ref, 4)
     for m in (main, "cnn_shape_surgery"):
         o.append(f"  {m} bias by quarter of ECG RMSSD: " + ", ".join(f"{100 * (v - 1):+.0f}%" for v in S.ratio(m).groupby(q, observed=True).median()))
@@ -149,14 +154,14 @@ def numbers(S, W, d) -> str:
     for s, (u, x) in W.items():
         o.append(f"\n{s.upper()}, {len(u)} subjects, {x.rec.nunique()} recordings")
         full, g = "paw_full_transfer", np.random.default_rng(0).integers(0, len(u), (2000, len(u)))
-        for m in ("raw", "median3", "constant", "cnn_transfer", "cnn_shape_transfer", "cal_transfer", "cal_shape_transfer", "paw_intervals_transfer", "intervals others", "intervals own",
-                  full, "full others", "full own", "paw_full_own", "paw_intervals_own"):
+        for m in ("raw", "median3", "constant", "cnn_transfer", "cnn_shape_transfer", "cal_transfer", "cal_shape_transfer", "paw_intervals_transfer", full, "paw_full_own", "paw_intervals_own"):
             if m in u:
                 lo, hi = np.nanpercentile(np.nanmedian(u[m].to_numpy()[g], 1), [2.5, 97.5])
                 bb = x[x.model == m].groupby("sub").b.median().median()
                 o.append(f"  {m:24s} {u[m].median():5.1f}% ({lo:.1f}-{hi:.1f}) bias {bb:+.0f}%  p against full {paired(u[full], u[m]):.2g}")
-        for a, b in (("intervals others", "paw_intervals_transfer"), ("full others", full), ("full others", "cnn_shape_transfer")):
-            o.append(f"  {a} against {b}: p={paired(u[a], u[b]):.2g}")
+        b = x.groupby(["sub", "model"]).pos_rms.median().unstack()
+        o.append("  beat-time error, median ms: " + ", ".join(f"{m} {b[m].median():.1f}" for m in ("raw", "paw_intervals_transfer", full, "cnn_transfer", "cnn_shape_transfer"))
+                 + f"; full against pulse times p={paired(b[full], b['paw_intervals_transfer']):.2g}, against uncorrected p={paired(b[full], b['raw']):.2g}, against CNN with shape p={paired(b[full], b['cnn_shape_transfer']):.2g}")
     return "\n".join(o)
 
 
@@ -247,22 +252,31 @@ def fig_theory(plt, out):
     fig.savefig(out / "theory.pdf")
 
 
-def fig_accuracy(plt, S, out):
-    fig, ax = plt.subplots(1, 2, figsize=(3.45, 2.15), layout="constrained", sharey=True)
-    t, line = S.ref.rmssd_ref, np.array([1.5, 200])
-    g = pd.qcut(t, 10)
-    for a, m, title in zip(ax, ("raw", "paw_full_cv"), ("Uncorrected", "PAW")):
-        a.hexbin(t.clip(1.55, 190), S.v["rmssd"][m].clip(1.55, 190), gridsize=26, xscale="log", yscale="log", mincnt=1, cmap="Blues", vmin=-15, vmax=70, linewidths=0.1)
-        for f in (1, 1.5, 1 / 1.5):
-            a.plot(line, line * f, color="k", lw=0.9 if f == 1 else 0.7, ls="-" if f == 1 else "--")
-        a.plot(t.groupby(g, observed=True).median(), S.v["rmssd"][m].groupby(g, observed=True).median(), "o", color=ORANGE, mec="white", mew=0.5, ms=4)
-        a.set(xlim=(1.5, 200), ylim=(1.5, 200), title=title, aspect="equal")
-        a.set_xticks([2, 10, 50], ["2", "10", "50"])
-        a.set_yticks([2, 5, 10, 20, 50, 100], ["2", "5", "10", "20", "50", "100"])
-        a.minorticks_off()
-    ax[0].set_ylabel("PPG RMSSD (ms)")
-    fig.supxlabel("ECG RMSSD (ms)", fontsize=8.5)
-    fig.savefig(out / "accuracy.pdf")
+def fig_range(plt, S, out, panels, name):
+    """RMSSD from the PPG against the ECG over the whole range, one point per patient; medians and middle halves of equal steps."""
+    t = S.ref.rmssd_ref
+    edges = np.exp(np.linspace(np.log(1.9), np.log(170), 10))
+    fig, axes = plt.subplots(1, len(panels), figsize=(7.1, 2.85), layout="constrained", sharex=True, sharey=True)
+    lim = np.array([1.2, 260])
+    for ax, (m, title, c) in zip(axes, panels):
+        y = S.v["rmssd"][m]
+        band = ax.fill_between(lim, lim / 1.5, lim * 1.5, color="#ECECEC", lw=0, zorder=0)
+        eq, = ax.plot(lim, lim, color="#444444", lw=0.9, ls="--", zorder=1)
+        ax.scatter(t, y.clip(lim[0] * 1.03, lim[1] / 1.03), s=3.5, color=c, alpha=0.28, lw=0, rasterized=True, zorder=2)
+        for lo, hi in zip(edges[:-1], edges[1:]):
+            k = (t >= lo) & (t < hi)
+            q = np.nanpercentile(y[k], [25, 50, 75])
+            med = ax.errorbar(np.sqrt(lo * hi), q[1], [[q[1] - q[0]], [q[2] - q[1]]], fmt="o", color="black", mfc="white", mew=1.1, ms=4.2, lw=1.1, capsize=2, zorder=3)
+        r = np.corrcoef(np.log(t), np.log(y))[0, 1]
+        ax.text(0.97, 0.04, f"{S.within(m).mean():.0f}% within 1.5×\nr = {r:.2f}", transform=ax.transAxes, ha="right", va="bottom", fontsize=7.5)
+        ax.set(xscale="log", yscale="log", xlim=lim, ylim=lim, title=title, aspect="equal")
+        for f in (ax.set_xticks, ax.set_yticks):
+            f([2, 5, 10, 20, 50, 100, 200], ["2", "5", "10", "20", "50", "100", "200"])
+        ax.minorticks_off()
+    axes[0].set_ylabel("RMSSD from PPG (ms)")
+    axes[len(axes) // 2].set_xlabel("RMSSD from ECG (ms)")
+    fig.legend([eq, band, med], ["Equal to ECG", "Within 1.5×", "Median and middle half of patients"], loc="outside lower center", ncols=3)
+    fig.savefig(out / name, dpi=400)
 
 
 def main():
@@ -273,8 +287,8 @@ def main():
     global R
     R = a.results
     a.out.mkdir(parents=True, exist_ok=True)
-    d, ad = pd.read_csv(R / "scores.csv.gz", low_memory=False), pd.read_csv(R / "adaptation.csv")
-    S, W = Surgery(d), {s: wearable(d, s, ad) for s in ("finger clip", "wrist")}
+    d = pd.read_csv(R / "scores.csv.gz", low_memory=False)
+    S, W = Surgery(d), {s: wearable(d, s) for s in ("finger clip", "wrist")}
     (a.out / "accuracy.tex").write_text(table_accuracy(S))
     (a.out / "wearable.tex").write_text(table_wearable(W))
     t = numbers(S, W, d)
@@ -283,7 +297,7 @@ def main():
     plt = style()
     fig_examples(plt, a.out)
     fig_theory(plt, a.out)
-    fig_accuracy(plt, S, a.out)
+    fig_range(plt, S, a.out, (("raw", "Uncorrected PPG", ORANGE), ("paw_intervals_cv", "PAW, pulse times only", GREY), ("paw_full_cv", "PAW, full", BLUE)), "accuracy.pdf")
 
 
 if __name__ == "__main__":
