@@ -27,7 +27,8 @@ Typical RMSSD error (median, percent of the ECG value) in people who were not us
 - In surgery the full filter is slightly better than the CNN (16.7 against 17.5 %, p < 0.001). On the wearables the two do not differ significantly.
 - SDNN is within 3 %. HF power stays about 30 % too large, and LF/HF is not usable.
 - RMSSD is right for most people, not for everyone: 95 % of surgical patients lie between 0.5 and 2.4 times the ECG value.
-- In atrial fibrillation or frequent ectopy the filter would remove true irregularity. Recognise such recordings first.
+- In an irregular rhythm the filter for pulse times removes true irregularity (RMSSD error 35 % against 18 % uncorrected, 194 patients). Pulse shape
+  largely prevents this (18 %), but where many beats are irregular the uncorrected PPG is better. Atrial fibrillation was not tested as such.
 
 ## Install
 

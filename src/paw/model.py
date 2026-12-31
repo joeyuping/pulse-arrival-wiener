@@ -20,7 +20,7 @@ from scipy.linalg import cholesky, eigh, solve_triangular, solveh_banded
 from .shape import PulseTrain, _spread
 
 N_STAT = 18                                                      # 6 of the intervals + 12 of the pulse shape
-KINDS = {"intervals": (False, False), "delay": (True, False), "trust": (False, True), "full": (True, True)}
+KINDS = {"intervals": (False, False), "window": (False, False), "delay": (True, False), "trust": (False, True), "full": (True, True)}
 CROP, SCALE_MS = 128, 20.0
 
 
@@ -158,7 +158,7 @@ class Output:
 
 
 class PAW:
-    """``kind``: "intervals" (pulse times only), "delay", "trust" or "full" (pulse shape as delay cue, as trust cue, both)."""
+    """``kind``: "intervals" (pulse times only), "window" (pulse shape sets one gain per recording), "delay", "trust" or "full" (pulse shape as delay cue, as trust cue, both)."""
 
     def __init__(self, kind: str = "full", seed: int = 42, epochs: int = 20, batch: int = 32, weight_decay: float = 0.0):
         self.kind, self.seed, self.epochs, self.batch, self.weight_decay = kind, seed, epochs, batch, weight_decay

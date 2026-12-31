@@ -20,7 +20,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("beats")
     ap.add_argument("out", type=Path)
-    ap.add_argument("--kinds", default="intervals,delay,trust,full")
+    ap.add_argument("--kinds", default="intervals,window,delay,trust,full")
     ap.add_argument("--protocols", default="cv,transfer,own")
     ap.add_argument("--seed", type=int, default=42)
     a = ap.parse_args()

@@ -13,12 +13,14 @@ from scipy.stats import wilcoxon
 ROOT = Path(__file__).resolve().parents[1]
 R = ROOT / "results"
 INDICES = ("hr", "sdnn", "rmssd", "lf", "hf", "lfhf")
+TIMES = ("pos_rms", "pos_rms_used")                             # over all beats; over the beats that HRV uses
 GREY, BLUE, ORANGE, DARK = "#7A8794", "#1F5FA8", "#D9822B", "#222222"
-PAW = {"paw_intervals_cv": r"\paw{}, pulse times only", "paw_delay_cv": r"\paw{}, shape as delay cue", "paw_trust_cv": r"\paw{}, shape as trust cue",
+PAW = {"paw_intervals_cv": r"\paw{}, pulse times only", "paw_window_cv": r"\paw{}, shape sets one gain", "paw_trust_cv": r"\paw{}, shape as trust cue",
+       "paw_delay_cv": r"\paw{}, shape as delay cue",
        "paw_full_cv": r"\paw{}, full"}
 BLACK = {"cal_surgery": "Calibrated linear, pulse times", "cnn_surgery": "CNN, pulse times", "cal_shape_surgery": "Calibrated linear, with shape",
          "cnn_shape_surgery": "CNN, with shape"}
-SIZE = {"paw_intervals_cv": "28", "paw_delay_cv": "190", "paw_trust_cv": "83", "paw_full_cv": "197", "cal_surgery": "202", "cnn_surgery": "20,833",
+SIZE = {"paw_intervals_cv": "28", "paw_window_cv": "76", "paw_delay_cv": "190", "paw_trust_cv": "83", "paw_full_cv": "197", "cal_surgery": "202", "cnn_surgery": "20,833",
         "cal_shape_surgery": "718", "cnn_shape_surgery": "21,793"}
 
 
@@ -38,7 +40,7 @@ class Surgery:
     def __init__(self, d):
         d = d[d.set == "surgery"]
         self.ref = d[d.model == "raw"].set_index("rec").sort_index()
-        self.v = {k: d.pivot(index="rec", columns="model", values=k) for k in INDICES + ("pos_rms",)}
+        self.v = {k: d.pivot(index="rec", columns="model", values=k) for k in INDICES + ("pos_rms", "pos_rms_used")}
         for k in INDICES:
             t, m = self.ref[f"{k}_ref"], self.v[k]["median3"]
             const, recal = pd.Series(np.nan, t.index), pd.Series(np.nan, t.index)
@@ -83,18 +85,18 @@ def bold(v, best, f):
 
 
 def table_accuracy(S):
-    cols = {"rmssd": "{:.1f}", "bias": "{:+.0f}", "within": "{:.0f}", "sdnn": "{:.1f}", "hf": "{:.0f}", "lfhf": "{:.0f}", "pos_rms": "{:.1f}"}
+    cols = {"rmssd": "{:.1f}", "bias": "{:+.0f}", "within": "{:.0f}", "sdnn": "{:.1f}", "hf": "{:.0f}", "lfhf": "{:.0f}", "pos_rms": "{:.1f}", "pos_rms_used": "{:.1f}"}
 
     def value(m, c):
-        return S.within(m).mean() if c == "within" else S.bias(m) if c == "bias" else S.v[c][m].median() if c == "pos_rms" else S.e[c][m].median()
+        return S.within(m).mean() if c == "within" else S.bias(m) if c == "bias" else S.v[c][m].median() if c in TIMES else S.e[c][m].median()
 
     models = [*BLACK, *PAW]
     best = {c: (max if c == "within" else min)((value(m, c) for m in models), key=abs if c == "bias" else None) for c in cols}
-    L = [r"\begin{tabular}{@{}lrccccccc@{}}", r"\toprule",
-         r"Method & Numbers & RMSSD & RMSSD & Within & SDNN & HF & LF/HF & Beat \\",
-         r" & learned & error (\%) & bias (\%) & $1.5\times$ (\%) & error (\%) & error (\%) & error (\%) & time (ms) \\", r"\midrule"]
+    L = [r"\begin{tabular}{@{}lrcccccccc@{}}", r"\toprule",
+         r"Method & Numbers & RMSSD & RMSSD & Within & SDNN & HF & LF/HF & \multicolumn{2}{c@{}}{Beat time (ms)} \\",
+         r" & learned & error (\%) & bias (\%) & $1.5\times$ (\%) & error (\%) & error (\%) & error (\%) & all & used \\", r"\midrule"]
     for m, n in (("raw", "Uncorrected PRV"), ("constant", "Constant$^{a}$"), ("median3", "Adaptive median-3"), ("recalibrated", "Recalibrated median-3$^{b}$")):
-        L.append(f"{n} & & " + " & ".join("---" if c == "pos_rms" and m != "raw" else cols[c].format(value(m, c)) for c in cols) + r" \\")
+        L.append(f"{n} & & " + " & ".join("---" if c in TIMES and m != "raw" else cols[c].format(value(m, c)) for c in cols) + r" \\")
     for group in (BLACK, PAW):
         L.append(r"\midrule")
         for m, n in group.items():
@@ -146,6 +148,15 @@ def numbers(S, W, d) -> str:
     b = S.v["pos_rms"]
     o.append("  beat-time error of full PAW against others, Holm-adjusted p: " + ", ".join(f"{m} {q_:.2g}" for m, q_ in zip([*BLACK, *(m for m in PAW if m != main), "raw"], holm(
         [paired(b[main], b[m]) for m in [*BLACK, *(m for m in PAW if m != main), "raw"]]))))
+    b = S.v["pos_rms_used"]
+    o.append("  beat-time error over the beats used for HRV, median ms: " + ", ".join(f"{m} {b[m].median():.1f}" for m in ("raw", *BLACK, *PAW)) + "; full PAW against pulse times and raw p=" + ", ".join(
+        f"{paired(b[main], b[m]):.2g}" for m in ("paw_intervals_cv", "raw")))
+    steps = ["paw_intervals_cv", "paw_window_cv", "paw_trust_cv", "paw_full_cv"]
+    irr = S.ref.irregular >= 0.05
+    for n, k in ((f"irregular rhythm ({irr.sum()})", irr), (f"other patients ({(~irr).sum()})", ~irr)):
+        o.append(f"  {n}: ECG RMSSD {S.ref.rmssd_ref[k].median():.0f} ms; " + ", ".join(f"{m} {e[m][k].median():.1f}% bias {100 * (S.ratio(m)[k].median() - 1):+.0f} within {S.within(m)[k].mean():.0f}%"
+                 for m in ("raw", "median3", *BLACK, *PAW)))
+        o.append("    each step against the one before, p: " + ", ".join(f"{y[4:-3]} {paired(e[y][k], e[x][k]):.2g}" for x, y in zip(steps, steps[1:])) + f"; full against raw {paired(e[main][k], e['raw'][k]):.2g}")
     q = pd.qcut(S.ref.rmssd_ref, 4)
     for m in (main, "cnn_shape_surgery"):
         o.append(f"  {m} bias by quarter of ECG RMSSD: " + ", ".join(f"{100 * (v - 1):+.0f}%" for v in S.ratio(m).groupby(q, observed=True).median()))
@@ -162,6 +173,9 @@ def numbers(S, W, d) -> str:
         b = x.groupby(["sub", "model"]).pos_rms.median().unstack()
         o.append("  beat-time error, median ms: " + ", ".join(f"{m} {b[m].median():.1f}" for m in ("raw", "paw_intervals_transfer", full, "cnn_transfer", "cnn_shape_transfer"))
                  + f"; full against pulse times p={paired(b[full], b['paw_intervals_transfer']):.2g}, against uncorrected p={paired(b[full], b['raw']):.2g}, against CNN with shape p={paired(b[full], b['cnn_shape_transfer']):.2g}")
+        b = x.groupby(["sub", "model"]).pos_rms_used.median().unstack()
+        o.append("  the same over the beats used for HRV: " + ", ".join(f"{m} {b[m].median():.1f}" for m in ("raw", "paw_intervals_transfer", full, "cnn_transfer", "cnn_shape_transfer"))
+                 + f"; full against pulse times p={paired(b[full], b['paw_intervals_transfer']):.2g}, against uncorrected p={paired(b[full], b['raw']):.2g}")
     return "\n".join(o)
 
 

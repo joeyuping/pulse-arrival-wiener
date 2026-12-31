@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Causal form and computing time: python benchmarks/extras.py data/beats.npz outputs results"""
+"""Causal form, computing time and a test of the trust cue: python benchmarks/extras.py data/beats.npz outputs results"""
 import sys
 import time
 from pathlib import Path
@@ -33,6 +33,21 @@ def causal_surgery(recs, out):
     return rows
 
 
+def trust(recs, out):
+    """RMS fluctuation of the delay (ms) of the tenth of pulses that the filter trusts least, and of the others."""
+    rows = []
+    for k in range(5):
+        m = PAW.load(out / f"model_paw_trust_cv{k}.npz")
+        for q in recs:
+            if q.set == "surgery" and q.fold == k:
+                y, s2 = np.clip(q.deviation_ms, -150, 150), m.parameters(q.train).s2
+                g = np.isfinite(y)
+                least = s2 > np.percentile(s2[g], 90)
+                if min((g & least).sum(), (g & ~least).sum()) >= 10:
+                    rows.append(dict(rec=q.name, least=np.sqrt(np.mean(y[g & least] ** 2)), others=np.sqrt(np.mean(y[g & ~least] ** 2))))
+    return rows
+
+
 def timing(recs, out, n=40):
     qs = [q for q in recs if q.set == "surgery"][:n]
     r = []
@@ -56,6 +71,9 @@ if __name__ == "__main__":
     c = pd.DataFrame(causal_surgery(recs, out))
     c.to_csv(res / "causal.csv.gz", index=False, float_format="%.5g")
     print({k: round(float(100 * (c[k] / c.rmssd_ref - 1).abs().median()), 1) for k in ("causal", "batch")})
+    u = pd.DataFrame(trust(recs, out))
+    u.to_csv(res / "trust.csv.gz", index=False, float_format="%.4g")
+    print(len(u), "patients; least trusted tenth and others, median ms:", u[["least", "others"]].median().round(1).tolist(), "larger in", round((u.least > u.others).mean(), 3))
     t = pd.DataFrame(timing(recs, out))
     t.to_csv(res / "timing.csv", index=False, float_format="%.4g")
     print(t.groupby("kind").median().round(3).to_string())
