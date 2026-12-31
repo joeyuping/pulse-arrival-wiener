@@ -1,0 +1,290 @@
+#!/usr/bin/env python3
+"""Tables, figures and every number of the Results section from the files in results/ (no raw data needed).
+
+    python benchmarks/paper.py [--out paper]
+"""
+import argparse
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+from scipy.stats import wilcoxon
+
+ROOT = Path(__file__).resolve().parents[1]
+R = ROOT / "results"
+INDICES = ("hr", "sdnn", "rmssd", "lf", "hf", "lfhf")
+GREY, BLUE, ORANGE, DARK = "#7A8794", "#1F5FA8", "#D9822B", "#222222"
+PAW = {"paw_intervals_cv": r"\paw{}, pulse times only", "paw_delay_cv": r"\paw{}, shape as delay cue", "paw_trust_cv": r"\paw{}, shape as trust cue",
+       "paw_full_cv": r"\paw{}, full"}
+BLACK = {"cal_surgery": "Calibrated linear, pulse times", "cnn_surgery": "CNN, pulse times", "cal_shape_surgery": "Calibrated linear, with shape",
+         "cnn_shape_surgery": "CNN, with shape"}
+SIZE = {"paw_intervals_cv": "28", "paw_delay_cv": "190", "paw_trust_cv": "83", "paw_full_cv": "197", "cal_surgery": "202", "cnn_surgery": "20,833",
+        "cal_shape_surgery": "718", "cnn_shape_surgery": "21,793"}
+
+
+def holm(p):
+    p = np.asarray(p, float)
+    o, q = np.argsort(p), np.empty(len(p))
+    q[o] = np.minimum(1, np.maximum.accumulate(p[o] * (len(p) - np.arange(len(p)))))
+    return q
+
+
+def paired(a, b):
+    d = (a - b).dropna()
+    return wilcoxon(d).pvalue if len(d) > 5 and (d != 0).any() else 1.0
+
+
+class Surgery:
+    def __init__(self, d):
+        d = d[d.set == "surgery"]
+        self.ref = d[d.model == "raw"].set_index("rec").sort_index()
+        self.v = {k: d.pivot(index="rec", columns="model", values=k) for k in INDICES + ("pos_rms",)}
+        for k in INDICES:
+            t, m = self.ref[f"{k}_ref"], self.v[k]["median3"]
+            const, recal = pd.Series(np.nan, t.index), pd.Series(np.nan, t.index)
+            for f in self.ref.fold.unique():
+                te = self.ref.fold == f
+                tr = ~te & (t > 0) & (m > 0)
+                const[te], recal[te] = t[tr].median(), np.exp(np.polyval(np.polyfit(np.log(m[tr]), np.log(t[tr]), 1), np.log(m[te])))
+            self.v[k]["constant"], self.v[k]["recalibrated"] = const, recal
+        self.e = {k: self.v[k].div(self.ref[f"{k}_ref"], axis=0).sub(1).abs() * 100 for k in INDICES}
+        self.boot = np.random.default_rng(0).integers(0, len(self.ref), (1000, len(self.ref)))
+
+    def ratio(self, m, k="rmssd"):
+        return self.v[k][m] / self.ref[f"{k}_ref"]
+
+    def bias(self, m, k="rmssd"):
+        return 100 * (self.ratio(m, k).median() - 1)
+
+    def within(self, m):
+        return 100 * self.ratio(m).between(1 / 1.5, 1.5)
+
+    def ci(self, x):
+        x = x.reindex(self.ref.index).to_numpy()
+        return np.percentile([np.nanmedian(x[i]) for i in self.boot], [2.5, 97.5])
+
+
+def wearable(d, s, adapt):
+    """Median RMSSD error per subject and method, with a constant from the other subjects in the same activity."""
+    d = d[d.set == s]
+    r = d[d.model == "raw"].set_index("rec")
+    c = r.reset_index().assign(model="constant")
+    c["rmssd"] = [r[(r["sub"] != x["sub"]) & (r.act == x.act)].rmssd_ref.median() for _, x in c.iterrows()]
+    a = [adapt[(adapt.set == s) & (adapt.kind == k)].assign(model=f"{k} {o}", rmssd=lambda x, o=o: x[o]) for k in ("intervals", "full") for o in ("others", "own")]
+    d = pd.concat([d, c, *a])
+    d = d.assign(b=(d.rmssd / d.rmssd_ref - 1) * 100)
+    d["e"] = d.b.abs()
+    return d.groupby(["sub", "model"]).e.median().unstack(), d
+
+
+def bold(v, best, f):
+    t = f.format(v)
+    return rf"\textbf{{{t}}}" if f.format(best) == t else t
+
+
+def table_accuracy(S):
+    cols = {"rmssd": "{:.1f}", "bias": "{:+.0f}", "within": "{:.0f}", "sdnn": "{:.1f}", "hf": "{:.0f}", "lfhf": "{:.0f}", "pos_rms": "{:.1f}"}
+
+    def value(m, c):
+        return S.within(m).mean() if c == "within" else S.bias(m) if c == "bias" else S.v[c][m].median() if c == "pos_rms" else S.e[c][m].median()
+
+    models = [*BLACK, *PAW]
+    best = {c: (max if c == "within" else min)((value(m, c) for m in models), key=abs if c == "bias" else None) for c in cols}
+    L = [r"\begin{tabular}{@{}lrccccccc@{}}", r"\toprule",
+         r"Method & Numbers & RMSSD & RMSSD & Within & SDNN & HF & LF/HF & Beat \\",
+         r" & learned & error (\%) & bias (\%) & $1.5\times$ (\%) & error (\%) & error (\%) & error (\%) & time (ms) \\", r"\midrule"]
+    for m, n in (("raw", "Uncorrected PRV"), ("constant", "Constant$^{a}$"), ("median3", "Adaptive median-3"), ("recalibrated", "Recalibrated median-3$^{b}$")):
+        L.append(f"{n} & & " + " & ".join("---" if c == "pos_rms" and m != "raw" else cols[c].format(value(m, c)) for c in cols) + r" \\")
+    for group in (BLACK, PAW):
+        L.append(r"\midrule")
+        for m, n in group.items():
+            L.append(f"{n} & {SIZE[m]} & " + " & ".join(bold(value(m, c), best[c], cols[c]) for c in cols) + r" \\")
+    return "\n".join(L + [r"\bottomrule", r"\end{tabular}"]).replace("& -", "& $-$").replace("$-$--", "---")
+
+
+W_ROWS = (("raw", "Uncorrected PRV"), ("constant", "Constant$^{a}$"), ("median3", "Adaptive median-3"), None, ("cnn_transfer", "CNN, pulse times"),
+          ("cnn_shape_transfer", "CNN, with shape"), ("cal_transfer", "Calibrated linear, pulse times"), ("cal_shape_transfer", "Calibrated linear, with shape"),
+          ("paw_intervals_transfer", r"\paw{}, pulse times"), ("paw_full_transfer", r"\paw{}, full"))
+
+
+def table_wearable(W):
+    (F, f), (G, _) = W["finger clip"], W["wrist"]
+    A = {a: f[f.act == a].groupby("model").e.median() for a in ("sit", "walk", "run")}
+    names = [r[0] for r in W_ROWS[4:]]
+    val = {m: [F[m].median(), *(A[a][m] for a in A), G[m].median()] for m in [r[0] for r in W_ROWS if r]}
+    best = [min(val[m][i] for m in names) for i in range(5)]
+    L = [r"\begin{tabular}{@{}lccccc@{}}", r"\toprule", r" & \multicolumn{4}{c}{Finger clip, 22 adults} & Wrist, \\", r"\cmidrule(lr){2-5}",
+         r"Method & all & sit & walk & run & 15 adults \\", r"\midrule"]
+    for r in W_ROWS:
+        L.append(r"\midrule \multicolumn{6}{@{}l}{\emph{Trained on surgery only}} \\" if r is None else f"{r[1]} & " + " & ".join(
+            bold(v, best[i], "{:.0f}") if r[0] in names else f"{v:.0f}" for i, v in enumerate(val[r[0]])) + r" \\")
+    return "\n".join(L + [r"\bottomrule", r"\end{tabular}"])
+
+
+def numbers(S, W, d) -> str:
+    o, e, main = [], S.e["rmssd"], "paw_full_cv"
+
+    def med(m, k="rmssd"):
+        lo, hi = S.ci(S.e[k][m])
+        return f"{S.e[k][m].median():.1f}% ({lo:.1f}-{hi:.1f})"
+
+    o.append(f"SURGERY, {len(S.ref)} patients; medians with 95% bootstrap intervals")
+    for m in ("raw", "median3", "recalibrated", "constant", *BLACK, *PAW, *(c for c in e if "|mmse" in c or "seed" in c)):
+        r = np.log(S.ratio(m))
+        o.append(f"  {m:26s} RMSSD error {med(m)}, bias {S.bias(m):+.1f}%, within 1.5x {S.within(m).mean():.1f}%, limits x{np.exp(r.mean() - 1.96 * r.std()):.2f} to x{np.exp(r.mean() + 1.96 * r.std()):.2f}; "
+                 f"SDNN {S.e['sdnn'][m].median():.1f}% bias {S.bias(m, 'sdnn'):+.1f}; HF {S.e['hf'][m].median():.0f}% bias {S.bias(m, 'hf'):+.0f}; LF/HF {S.e['lfhf'][m].median():.0f}% bias {S.bias(m, 'lfhf'):+.0f}")
+    others = [*BLACK, *(m for m in PAW if m != main), "recalibrated", "median3", "constant", "raw", main + "|mmse"]
+    for k in ("rmssd", "sdnn", "hf", "lfhf"):
+        o.append(f"  full PAW against others, {k}, Holm-adjusted p: " + ", ".join(f"{m} {q:.2g}" for m, q in zip(others, holm([paired(S.e[k][main], S.e[k][m]) for m in others]))))
+    o.append(f"  pulse times only: PAW against calibrated p={paired(e['paw_intervals_cv'], e['cal_surgery']):.2g}, CNN p={paired(e['paw_intervals_cv'], e['cnn_surgery']):.2g}")
+    s3 = [main, "paw_full_seed43_cv", "paw_full_seed44_cv"]
+    if all(m in e for m in s3):
+        x = np.log(pd.concat([S.v["rmssd"][m] for m in s3], axis=1))
+        o.append(f"  three seeds: {', '.join(f'{e[m].median():.1f}%' for m in s3)}; spread of one patient's RMSSD between seeds, median {100 * x.std(axis=1).median():.2f}%")
+    q = pd.qcut(S.ref.rmssd_ref, 4)
+    for m in (main, "cnn_shape_surgery"):
+        o.append(f"  {m} bias by quarter of ECG RMSSD: " + ", ".join(f"{100 * (v - 1):+.0f}%" for v in S.ratio(m).groupby(q, observed=True).median()))
+    st = S.ref.strict.astype(bool)
+    o.append(f"  strict subset ({st.sum()}): " + ", ".join(f"{m} {e[m][st].median():.1f}% within {S.within(m)[st].mean():.0f}%" for m in ("raw", main, "paw_intervals_cv", "cnn_shape_surgery")))
+    for s, (u, x) in W.items():
+        o.append(f"\n{s.upper()}, {len(u)} subjects, {x.rec.nunique()} recordings")
+        full, g = "paw_full_transfer", np.random.default_rng(0).integers(0, len(u), (2000, len(u)))
+        for m in ("raw", "median3", "constant", "cnn_transfer", "cnn_shape_transfer", "cal_transfer", "cal_shape_transfer", "paw_intervals_transfer", "intervals others", "intervals own",
+                  full, "full others", "full own", "paw_full_own", "paw_intervals_own"):
+            if m in u:
+                lo, hi = np.nanpercentile(np.nanmedian(u[m].to_numpy()[g], 1), [2.5, 97.5])
+                bb = x[x.model == m].groupby("sub").b.median().median()
+                o.append(f"  {m:24s} {u[m].median():5.1f}% ({lo:.1f}-{hi:.1f}) bias {bb:+.0f}%  p against full {paired(u[full], u[m]):.2g}")
+        for a, b in (("intervals others", "paw_intervals_transfer"), ("full others", full), ("full others", "cnn_shape_transfer")):
+            o.append(f"  {a} against {b}: p={paired(u[a], u[b]):.2g}")
+    return "\n".join(o)
+
+
+# ------------------------------------------------------------------------------------------------------- figures
+def style():
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    plt.rcParams.update({"font.size": 8, "axes.labelsize": 8.5, "axes.titlesize": 8.5, "xtick.labelsize": 7.5, "ytick.labelsize": 7.5, "legend.fontsize": 7.5,
+                         "legend.frameon": False, "axes.spines.top": False, "axes.spines.right": False, "pdf.fonttype": 42, "savefig.bbox": "tight"})
+    return plt
+
+
+def letters(axes, dx=-0.2):
+    for a, t in zip(axes, "abcd"):
+        a.text(dx, 1.03, t, transform=a.transAxes, weight="bold", fontsize=9.5)
+
+
+def fig_examples(plt, out):
+    """Two recordings: the intervals, and the model's spectra, gains and outputs."""
+    x, sp = pd.read_csv(R / "examples_beats.csv"), pd.read_csv(R / "examples_spectra.csv")
+    fig, ax = plt.subplots(2, 1, figsize=(3.4, 2.9), layout="constrained", sharex=True)
+    for a, (k, g) in zip(ax, x.groupby("which", sort=False)):
+        a.plot(g.beat, g.delay_change, color=ORANGE, lw=1.1, ls="--", label="Change of the delay")
+        a.plot(g.beat, g.ecg, color=GREY, lw=1.3, label="ECG interval")
+        a.plot(g.beat, g.ppg, "o", color=BLUE, ms=2.6, label="PPG interval")
+        a.set(ylabel="Deviation (ms)", title=k, xlim=(0, 45))
+    ax[1].set_xlabel("Beat")
+    fig.legend(*ax[0].get_legend_handles_labels(), loc="outside upper center", ncols=3, handlelength=1.5, columnspacing=1)
+    letters(ax, -0.17)
+    fig.savefig(out / "motivation.pdf")
+    fig, ax = plt.subplots(2, 3, figsize=(7.0, 3.5), layout="constrained", sharex=True)
+    for r, (k, g) in zip(ax, sp.groupby("which", sort=False)):
+        r[0].semilogy(g.f, g.ppg, color=ORANGE, lw=1, label="PPG, measured")
+        r[0].semilogy(g.f, g.ecg, color=GREY, lw=1, label="ECG, measured")
+        r[0].semilogy(g.f, g.model_ppg, color=DARK, lw=1, ls="--", label="Model: heartbeats + jitter")
+        r[1].plot(g.f, g.gain, color=BLUE, lw=1.4, label="Gain $G$: beat times")
+        r[1].plot(g.f, np.sqrt(g.gain), color=BLUE, lw=1.4, ls="--", label="$G^{1/2}$: HRV")
+        r[1].set_ylim(0, 1.05)
+        r[2].semilogy(g.f, g.ecg, color=GREY, lw=1, label="ECG")
+        r[2].semilogy(g.f, g.mmse, color=BLUE, lw=1.1, label="Best beat times")
+        r[2].semilogy(g.f, g.hrv, color=BLUE, lw=1.1, ls="--", label="HRV train")
+        lim = (min(g.ecg.min(), g.mmse.min()) * 0.7, g.ppg.max() * 1.5)
+        r[0].set(ylim=lim, ylabel=f"{k}\nSpectrum (ms$^2$)")
+        r[1].set_ylabel("Gain")
+        r[2].set(ylim=lim, ylabel="Spectrum (ms$^2$)")
+    for i, a in enumerate(ax[0]):
+        a.legend(loc="lower center", bbox_to_anchor=(0.5, 1.0), ncols=1, handlelength=2)
+        ax[1, i].set_xlabel("Frequency (cycles per beat)")
+    fig.savefig(out / "spectra.pdf")
+
+
+def fig_theory(plt, out):
+    t, s, h = pd.read_csv(R / "theory.csv.gz"), pd.read_csv(R / "spectra.csv"), pd.read_csv(R / "square_root_test.csv.gz")
+    fig, ax = plt.subplots(1, 3, figsize=(7.1, 2.75), layout="constrained")
+    for c, n, col, ls in (("surgery", "Surgery", BLUE, "-"), ("finger sit", "Finger, sitting", GREY, "-"), ("finger walk", "Finger, walking", ORANGE, "--"),
+                          ("finger run", "Finger, running", ORANGE, "-"), ("wrist", "Wrist", "#5B3A8C", "-.")):
+        ax[0].plot(s.f, s[c], color=col, ls=ls, lw=1.2, label=n)
+    ax[0].plot(s.f, 4 * np.sin(np.pi * s.f) ** 2, color=DARK, lw=1.6, ls=":", label="White jitter")
+    ax[0].set(xlabel="Frequency (cycles per beat)", ylabel="Spectrum of the delay change", ylim=(0, 6.5), xlim=(0, 0.5))
+    ax[0].legend(loc="upper left", borderaxespad=0.1)
+    g = t[t.set == "surgery"]
+    ax[1].hexbin(g.predicted.clip(1, 15), g.ratio.clip(0.8, 15), gridsize=34, xscale="log", yscale="log", mincnt=1, cmap="Blues", vmin=-15, vmax=90, linewidths=0.1)
+    for a, mk, c in (("sit", "o", GREY), ("walk", "^", ORANGE), ("run", "s", ORANGE)):
+        w = t[(t.set == "finger clip") & (t.act == a)]
+        ax[1].plot(w.predicted, w.ratio, mk, color=c, ms=4, mec="white", mew=0.4, label=f"Finger, {dict(sit='sitting', walk='walking', run='running')[a]}")
+    w = t[t.set == "wrist"]
+    ax[1].plot(w.predicted, w.ratio, "D", color="#5B3A8C", ms=3.6, mec="white", mew=0.4, label="Wrist")
+    ax[1].plot([1, 15], [1, 15], color=DARK, lw=0.9)
+    ax[1].set(xlabel=r"Predicted inflation $\sqrt{1+\rho}$", ylabel="Observed inflation of RMSSD", xlim=(0.95, 16), ylim=(0.75, 16))
+    for f in (ax[1].set_xticks, ax[1].set_yticks):
+        f([1, 2, 5, 10], ["1", "2", "5", "10"])
+    ax[1].minorticks_off()
+    ax[1].legend(loc="upper left", handletextpad=0.2, borderaxespad=0.1)
+    groups = [("Surgery", h.set == "surgery"), *((f"Finger, {n}", (h.set == "finger clip") & (h.act == a)) for a, n in (("sit", "sitting"), ("walk", "walking"), ("run", "running"))),
+              ("Wrist", h.set == "wrist")]
+    for y, (n, k) in enumerate(groups[::-1]):
+        for c, col, mk, dy in (("best_beat_times", ORANGE, "o", 0.15), ("hrv_train", BLUE, "D", -0.15)):
+            q = 100 * (np.percentile(h[c][k] / h.ecg[k], [25, 50, 75]) - 1)
+            ax[2].plot(q[[0, 2]], [y + dy] * 2, color=col, lw=1.3)
+            ax[2].plot(q[1], y + dy, mk, color=col, ms=4.5, label={"best_beat_times": "Best beat times, $G$", "hrv_train": "HRV train, $G^{1/2}$"}[c] if y == 0 else None)
+    ax[2].plot([0, 0], [-0.5, 4.5], color=DARK, lw=0.8, ls=":")
+    ax[2].set_yticks(range(5), [g[0] for g in groups[::-1]])
+    ax[2].set(xlabel="RMSSD error (%)", ylim=(-0.5, 5.6))
+    ax[2].legend(loc="upper left", borderaxespad=0.1)
+    for a, l, dx in zip(ax, "abc", (-0.17, -0.2, -0.5)):
+        a.text(dx, 1.03, l, transform=a.transAxes, weight="bold", fontsize=9.5)
+    fig.savefig(out / "theory.pdf")
+
+
+def fig_accuracy(plt, S, out):
+    fig, ax = plt.subplots(1, 2, figsize=(3.45, 2.15), layout="constrained", sharey=True)
+    t, line = S.ref.rmssd_ref, np.array([1.5, 200])
+    g = pd.qcut(t, 10)
+    for a, m, title in zip(ax, ("raw", "paw_full_cv"), ("Uncorrected", "PAW")):
+        a.hexbin(t.clip(1.55, 190), S.v["rmssd"][m].clip(1.55, 190), gridsize=26, xscale="log", yscale="log", mincnt=1, cmap="Blues", vmin=-15, vmax=70, linewidths=0.1)
+        for f in (1, 1.5, 1 / 1.5):
+            a.plot(line, line * f, color="k", lw=0.9 if f == 1 else 0.7, ls="-" if f == 1 else "--")
+        a.plot(t.groupby(g, observed=True).median(), S.v["rmssd"][m].groupby(g, observed=True).median(), "o", color=ORANGE, mec="white", mew=0.5, ms=4)
+        a.set(xlim=(1.5, 200), ylim=(1.5, 200), title=title, aspect="equal")
+        a.set_xticks([2, 10, 50], ["2", "10", "50"])
+        a.set_yticks([2, 5, 10, 20, 50, 100], ["2", "5", "10", "20", "50", "100"])
+        a.minorticks_off()
+    ax[0].set_ylabel("PPG RMSSD (ms)")
+    fig.supxlabel("ECG RMSSD (ms)", fontsize=8.5)
+    fig.savefig(out / "accuracy.pdf")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--results", type=Path, default=ROOT / "results")
+    ap.add_argument("--out", type=Path, default=ROOT / "paper")
+    a = ap.parse_args()
+    global R
+    R = a.results
+    a.out.mkdir(parents=True, exist_ok=True)
+    d, ad = pd.read_csv(R / "scores.csv.gz", low_memory=False), pd.read_csv(R / "adaptation.csv")
+    S, W = Surgery(d), {s: wearable(d, s, ad) for s in ("finger clip", "wrist")}
+    (a.out / "accuracy.tex").write_text(table_accuracy(S))
+    (a.out / "wearable.tex").write_text(table_wearable(W))
+    t = numbers(S, W, d)
+    (a.out / "numbers.txt").write_text(t + "\n")
+    print(t)
+    plt = style()
+    fig_examples(plt, a.out)
+    fig_theory(plt, a.out)
+    fig_accuracy(plt, S, a.out)
+
+
+if __name__ == "__main__":
+    main()

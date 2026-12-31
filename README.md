@@ -1,155 +1,101 @@
-# PAW: beat timing and HRV from PPG
+# PAW: heart rate variability from PPG
 
-Photoplethysmography (PPG) gives pulse rate variability (PRV), not heart rate variability (HRV). Each pulse reaches
-the sensor after a pulse arrival time that fluctuates from beat to beat. That fluctuation enters every PPG interval
-differenced, so PRV keeps the mean heart rate and slow variability but inflates RMSSD and high-frequency power by
-√(1 + ρ), where ρ is the jitter-to-HRV ratio.
+A pulse reaches the finger or wrist with a delay that varies from beat to beat. Heart rate variability (HRV) computed from the pulses
+of a photoplethysmogram (PPG) is therefore too large, above all RMSSD and HF power. The **pulse-arrival Wiener (PAW) filter** corrects
+this. It follows from a model of the measurement: pulse time = heartbeat time + delay predicted by the pulse shape + jitter.
 
-This library implements the **pulse-arrival Wiener (PAW) filter**, the optimal correction under that measurement
-model. Its 40 trainable parameters map six PPG interval statistics to the filter's gain for each window. It has two
-outputs:
+It has two outputs:
 
-- **MMSE beat times**, ECG-aligned up to a constant, for timing; and
-- an **HRV beat train** (the PPG intervals passed through the square root of the Wiener gain), with an unbiased
-  spectrum. Every HRV index is computed from it with standard formulas.
+- **beat times**, the most accurate estimate of when the heart beat (up to a constant delay), and
+- the **HRV train**, intervals with the variability of the heartbeats. HRV from the beat times alone would be too small.
 
-HRV computed from the MMSE beats alone would be biased low by construction.
-
-```
-PPG waveform ─► validity gate ─► systolic peaks ─► PAW ─┬─► MMSE beat times             (timing)
-                                                        └─► G^½ HRV beat train ─► HRV   (RMSSD, SDNN, LF/HF, ...)
-```
-
-Paper: Y. P. Chang and S.-N. Yu, *Bridging PRV and HRV with a Pulse-Arrival Wiener Filter: A Measurement Model for
-Heart Rate Variability from Photoplethysmography* (submitted). Preliminary version: IEEE EMBS BSN 2026.
+Paper: Y. P. Chang and S.-N. Yu, *Bridging PRV and HRV with a Pulse-Arrival Wiener Filter: A Measurement Model for Heart Rate
+Variability from Photoplethysmography* (manuscript). Version 2 replaces version 1, whose results used a pairing of pulses and heartbeats
+that was often one beat off on the surgical monitors.
 
 ## Results in brief
 
-Median or mean absolute RMSSD error (ms) against an ECG reference, patients or subjects held out:
+Typical RMSSD error (median, percent of the ECG value) in people who were not used for training:
 
-| Data | Uncorrected PRV | Constant* | PAW |
-|---|---|---|---|
-| Strict VitalDB cohort, 412 anesthetized patients (mean) | 8.23 | 1.72 | 1.37 |
-| Less strict VitalDB cohort, 884 patients, sinus windows (median) | 5.52 | 1.92 | 1.24 |
-| Wearable, 22 healthy adults, sit / walk / run (median, wearable-trained) | 5.9 / 71.4 / 36.3 | 6.8 / 3.8 / 5.2 | 1.9 / 9.5 / 4.6 |
-| same, with the waveform validity gate | | | 1.9 / 3.6 / 3.1 |
+| | Uncorrected | 3-beat median filter | PAW, pulse times | PAW, full | CNN with pulse shape |
+|---|---|---|---|---|---|
+| Learned numbers | | | 28 | 197 | 21,793 |
+| Surgery, 2,977 patients | 85 | 34 | 24 | **17** | 17 |
+| Finger clip at rest and exercising, 22 adults, trained on surgery only | 103 | 24 | 22 | 16 | **10** |
+| Wrist in daily life, 15 adults, trained on surgery only | 141 | 48 | 37 | **26** | 29 |
 
-\* The median ECG value of the other patients, or of the other subjects in the same activity. While walking, no method was
-significantly better than this constant, so do not rely on individual RMSSD values there.
-
-Models transfer according to the jitter-to-HRV ratio of their training data. A filter trained on anesthetized
-patients underestimates the resting HRV of healthy adults, and a filter trained on healthy adults overestimates the
-HRV of anesthetized patients. Use the pretrained model whose training population matches yours (below), or retrain.
+- In surgery the full filter is slightly better than the CNN (16.7 against 17.5 %, p < 0.001). On the wearables the two do not differ significantly.
+- SDNN is within 3 %. HF power stays about 30 % too large, and LF/HF is not usable.
+- RMSSD is right for most people, not for everyone: 95 % of surgical patients lie between 0.5 and 2.4 times the ECG value.
+- In atrial fibrillation or frequent ectopy the filter would remove true irregularity. Recognise such recordings first.
 
 ## Install
 
 ```bash
-pip install -e .                 # inference: NumPy PAW, gate, HRV (numpy, scipy, sklearn, neurokit2, onnxruntime)
-pip install -e ".[theory]"       # + torch: train PAW, causal form with parameter overrides
-pip install -e ".[paper]"        # + everything needed to reproduce the paper (see reproduce/README.md)
+pip install -e .              # use the trained filters (NumPy, SciPy, pandas, NeuroKit2)
+pip install -e ".[paper]"     # training and all experiments (adds PyTorch, wfdb, vitaldb, matplotlib)
 ```
 
-Python ≥ 3.10.
-
-## Quick start
+## Use
 
 ```bash
-# PPG waveform (.npz with 'ppg' and 'fs', or .csv with a 'ppg' column + --fs) -> beats.csv + hrv.json
-ppg2ecg predict recording.npz
-
-# clinical (anesthetized) PPG, plus the causal form with ectopic-beat / irregular-rhythm flags
-ppg2ecg predict recording.npz --model pretrained/theory_vitaldb.npz --causal
-
-# beat times you already have (.csv with a 'ppg_time_s' column)
-ppg2ecg predict beats.csv
+paw predict recording.npz                  # keys ppg, fs
+paw predict recording.csv --fs 100         # column ppg (waveform) or ppg_time_s (pulse times)
+paw predict wrist.npz --polarity as_recorded --gate     # known orientation; reject noisy segments
 ```
 
 ```python
-import neurokit2 as nk
-from ppg2ecg import process_ppg, correct_beat_times
-from ppg2ecg.model import load_model
-from ppg2ecg.theory_causal import causal_hrv
+from paw import PAW, correct_ppg, correct_beats
 
-m = load_model("pretrained/theory_wearable.npz")   # NumPy only, 3 KB
-res = process_ppg(m, ppg_waveform, fs=500)          # validity gate -> peaks -> PAW
-res.corrected_times_s                               # MMSE beat times (timing output)
-res.hrv()                                           # every HRV index, from the HRV beat train (NeuroKit2)
-nk.hrv_time(res.neurokit())                         # or any NeuroKit2 HRV function on the same intervals
-                                                    #   (nonlinear / entropy indices: not validated)
-res.coverage()                                      # fraction of the recording those intervals cover
-res.valid, res.quality                              # gate decision per beat / per 8 s segment
+r = correct_ppg(PAW.load("pretrained/paw_full.npz"), ppg, fs=100)
+r.hrv()                       # HRV from the HRV train (NeuroKit2); r.prv(): without correction
+r.beats                       # per pulse: time_s, deviation_ms, beat_time_s, hrv_ibi_ms, raw_ibi_ms
+r.windows                     # per five minutes: jitter (ms), jitter-to-HRV ratio rho, usable share
 
-res = correct_beat_times(m, ppg_beat_times_s)       # if you have beat times already
-c = causal_hrv(m, res.ppg_times_s)                  # beat-by-beat fixed-lag Kalman form
-c["hrv"], c["event"], c["irregular"]
+r = correct_beats(PAW.load("pretrained/paw_intervals.npz"), pulse_times_s)      # no waveform
 ```
 
-## Pretrained models
+Set `ppg_polarity` if you know the sensor. The automatic choice (skewness) was wrong for the wrist sensor of PPG-DaLiA.
+`paw.causal.causal` is the causal form for pulse times (three beats of delay).
 
-| File | Trained on | Use for |
-|---|---|---|
-| `pretrained/theory_wearable.npz` / `.pt` (default) | 22 healthy adults, finger clip, sitting, walking, running | awake people, wearables |
-| `pretrained/theory_vitaldb.npz` / `.pt` | 884 surgical patients, clinical finger oximeter, mostly under general anesthesia | clinical monitoring |
-| `pretrained/cnn_rmssdloss.onnx`, `calibrated_linear.onnx` | strict VitalDB cohort | baselines of the paper |
+## Reproduce the paper
 
-`.npz` is NumPy-only inference (`ppg2ecg.theory_numpy`); `.pt` is the same model in PyTorch, for training and
-parameter overrides. The two agree to float32 precision. The `.json` model cards give the training details and the
-held-out errors. On one CPU thread the filter needs about 0.4 ms per output per five-minute window (NumPy), and the
-causal form about 60–80 µs per beat (`benchmarks/paw_timing.py`).
+```bash
+python reproduce.py --tables     # tables, figures and all numbers from results/; seconds, no data
+python reproduce.py --check      # packages and raw data
+python reproduce.py              # everything from the raw data, about three hours of training on two CPU cores plus data preparation
+```
 
-## Reproducing the paper
+| In the paper | Script |
+|---|---|
+| Beats and pairing | `benchmarks/prepare_beats.py` |
+| Training, both outputs | `benchmarks/train.py` |
+| HRV of all methods (NeuroKit2) | `benchmarks/score.py` |
+| Tests of the model, examples | `benchmarks/theory.py`, `benchmarks/examples.py` |
+| Causal form, adaptation, computing time | `benchmarks/extras.py` |
+| Tables, figures, numbers | `benchmarks/paper.py` |
 
-See [`reproduce/README.md`](reproduce/README.md): environment, how to obtain and rebuild the three datasets (none is
-redistributed here), `reproduce/run_all.sh`, and a table mapping every table, figure and number of the paper to the
-script and output file that produce it. With the data in place, `bash reproduce/run_all.sh` retrains every PAW
-model and recomputes every PAW result, table and figure in about 45 minutes on a 12-core desktop CPU; the
-black-box baselines it compares against are shipped in `reproduce/baselines/` (`run_all.sh all` retrains them too).
+The CNN and the calibrated linear model come from <https://github.com/joeyuping/PPG-beat-timing-correction>; `results/scores.csv.gz` holds
+their scores. Data (public, not included; folders can be changed in `benchmarks/data.py`):
+
+- **VitalDB** (<https://vitaldb.net>): `python cohorts/download_vitaldb_windows.py`, with `vitaldb==1.6.0`
+- **Pulse Transit Time PPG** v1.1.0 (<https://physionet.org/content/pulse-transit-time-ppg/1.1.0/>) in `data/pulse_transit_time_ppg`
+- **PPG-DaLiA** (<https://archive.ics.uci.edu/dataset/495/ppg+dalia>) in `data/PPG_FieldStudy`; only NumPy arrays are read from its pickles
+
+Not yet run end to end from freshly downloaded raw data: the published numbers start from beats prepared with the same functions.
 
 ## Layout
 
 ```
-src/ppg2ecg/
-  theory.py          PAW filter: measurement model, Wiener gain, HRV beat train, training (torch)
-  theory_numpy.py    NumPy-only PAW inference
-  theory_causal.py   causal fixed-lag Kalman form with ectopic-beat and irregular-rhythm detection
-  quality.py         waveform validity gate
-  detection.py       ECG R peaks (NeuroKit2), PPG systolic peaks, ECG<->PPG matching
-  ibi.py, hrv.py     interval cleaning; HRV indices by NeuroKit2 (hrv.py only formats the input)
-  pipeline.py        waveform -> gate -> beat times -> corrected beats + HRV
-  vitaldb_cohort.py  strict cohort download + QC (`ppg2ecg gather`)
-  model.py, cnn.py, calibrated.py, features.py, dataset.py, evaluation.py   baselines and evaluation
-  cli.py             `ppg2ecg gather | cv | train | predict`
-benchmarks/          every experiment of the paper (see reproduce/README.md)
-cohorts/             less strict cohort builder, window lists of both VitalDB cohorts
-reproduce/           instructions, run_all.sh, baselines/ (baseline fold models and scores for the fast mode)
-pretrained/          PAW models and baselines, with model cards
-data/                vitaldb_case_subject.csv (case -> patient map); cohorts are built here
-tests/               pytest; data-dependent tests skip when the strict cohort is absent
+src/paw/model.py      the filter: parameters, beat times, HRV train, training
+src/paw/causal.py     causal form;  adapt.py  adaptation without ECG (did not help in the paper)
+src/paw/shape.py      pulse landmarks and shape;  pairing.py  heartbeats and pulses;  recording.py  training data
+src/paw/correct.py    waveform or pulse times -> beats and HRV;  cli.py  command line
 ```
 
-## Limitations
-
-- Trained on finger PPG only: a clinical oximeter during surgery and a finger clip on healthy young adults. Wrist PPG was tested
-  on one daily-life dataset (PPG-DaLiA), where the validity gate kept 31% of each window. Older ambulatory adults and long-term
-  free-living recordings were not studied.
-- Accuracy depends on the training population's jitter-to-HRV ratio (see above).
-- While walking, PAW was not shown to beat a constant.
-- In irregular rhythms PAW treats genuine irregularity as jitter. The causal form flags such windows; report their
-  HRV as unreliable rather than corrected.
-
-## Citation
-
-```bibtex
-@article{chang_paw,
-  author  = {Chang, Yu Ping and Yu, Sung-Nien},
-  title   = {Bridging {PRV} and {HRV} with a Pulse-Arrival {W}iener Filter: A Measurement Model for
-             Heart Rate Variability from Photoplethysmography},
-  note    = {Submitted},
-  year    = {2026}
-}
-```
+`pytest` runs in seconds on synthetic recordings.
 
 ## License
 
-MIT (see [`LICENSE`](LICENSE)). The license covers the code and the pretrained models. The datasets are not part
-of this repository; VitalDB and the PhysioNet Pulse Transit Time PPG dataset have their own terms of use.
+MIT for the code (see [`LICENSE`](LICENSE)). The trained filters and result files derive from the datasets above; check their terms before
+commercial use. Research software, not a medical device.

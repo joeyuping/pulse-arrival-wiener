@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""HRV of the ECG and of every PPG estimate, all by NeuroKit2, one row per recording and method.
+
+    python benchmarks/score.py data/beats.npz outputs results/scores.csv.gz [baselines ...]
+
+PAW: "<name>" is computed from the HRV train, "<name>|mmse" from the most accurate beat times. ``baselines``: folders with the
+deviations predicted by the black-box learners of the companion study (<learner>_<protocol>.npz).
+"""
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+from joblib import Parallel, delayed
+
+from data import JOBS, load
+from paw.hrv import hrv_metrics
+from paw.ibi import adaptive_med3
+from paw.shape import edit_intervals, running_median
+
+INDICES = dict(mean_hr_bpm="hr", sdnn_ms="sdnn", rmssd_ms="rmssd", lf_power_ms2="lf", hf_power_ms2="hf", lf_hf_ratio="lfhf")
+
+
+def hrv(ibi_ms) -> dict:
+    x = np.asarray(ibi_ms, float)
+    f = np.isfinite(x)
+    if f.sum() < 30:
+        return dict.fromkeys(INDICES.values(), np.nan)
+    h = hrv_metrics(np.cumsum(np.where(f, x, np.nanmedian(x))) / 1000, x)
+    return {v: h[k] for k, v in INDICES.items()}
+
+
+def rms(e):
+    return np.sqrt(np.nanmean(np.clip(e, -150, 150) ** 2))
+
+
+def score(q, est: dict) -> list[dict]:
+    """``est``: name -> (deviation or None, intervals for HRV or None)."""
+    p, y = q.train, q.deviation_ms
+    t = p.continuous_s * 1000
+    base = dict(rec=q.name, set=q.set, sub=q.subject, act=q.activity, fold=q.fold, strict=q.strict, used=p.ok.mean(),
+                **{f"{k}_ref": v for k, v in hrv(edit_intervals(q.ecg_ibi_ms)).items()})
+    rows = []
+    for m, (d, x) in {"raw": (np.zeros(len(t)), None), "median3": (None, adaptive_med3(np.diff(t))), **est}.items():
+        x = np.diff(t - d) if x is None else x
+        rows.append({**base, "model": m, **hrv(edit_intervals(np.where(p.ok, x, np.nan))),
+                     "pos_rms": np.nan if d is None else rms(y - d - running_median(y - d))})
+    return rows
+
+
+def main(beats, outputs, out, *baselines):
+    E = {}
+    for d in baselines:
+        for f in sorted(Path(d).glob("*.npz")):
+            with np.load(f) as z:
+                for n in z.files:
+                    E.setdefault(n, {})[f.stem] = (z[n].astype(float), None)
+    for f in sorted(Path(outputs).glob("paw_*.npz")):
+        with np.load(f) as z:
+            for n in {k.split("#")[0] for k in z.files}:
+                d, h = z[f"{n}#dev"].astype(float), z[f"{n}#hrv"].astype(float)
+                E.setdefault(n, {})[f.stem] = (d, h)
+                E[n][f.stem + "|mmse"] = (d, None)
+    rows = Parallel(JOBS)(delayed(score)(q, E.get(q.name, {})) for q in load(beats))
+    d = pd.DataFrame(sum(rows, []))
+    Path(out).parent.mkdir(parents=True, exist_ok=True)
+    d.to_csv(out, index=False, float_format="%.5g")
+    print(f"{out}: {d.rec.nunique()} recordings, {d.model.nunique()} methods")
+
+
+if __name__ == "__main__":
+    main(*sys.argv[1:])

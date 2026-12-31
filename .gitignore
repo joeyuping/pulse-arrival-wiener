@@ -5,11 +5,7 @@ __pycache__/
 .pytest_cache/
 build/
 dist/
-models/
-!reproduce/baselines/vitaldb_cv/models/
-results/
-data/*/
-!data/strict_clean427/
-data/strict_clean427/*.npz
-data/metadata/
-data/vitaldb_clinical.csv
+/data/
+/paper/
+/reproduced/
+paw_out/
