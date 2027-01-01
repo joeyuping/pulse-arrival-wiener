@@ -133,9 +133,29 @@ def table_points(P):
     return "\n".join(L + [r"\bottomrule", r"\end{tabular}"])
 
 
+def by_activity(p):
+    y = p[(p.point == "slope") & (p.set == "finger clip")]
+    return y.assign(e=(y.rmssd / y.rmssd_ref - 1).abs() * 100, model=y.model.str.replace("_transfer$", "", regex=True)).pivot_table(index="sub", columns=["act", "model"], values="e")
+
+
+def table_activity(A, P):
+    """Finger clip by activity at the steepest upstroke, and subjects that a correction made worse than uncorrected PRV."""
+    F, W = P["finger clip"][1], P["wrist"][1]
+    med = A.median()
+    L = [r"\begin{tabular}{@{}lccccc@{}}", r"\toprule", r" & \multicolumn{3}{c}{Finger clip, error (\%)} & \multicolumn{2}{c@{}}{Made worse} \\", r"\cmidrule(lr){2-4}\cmidrule(l){5-6}",
+         r"Method & sit & walk & run & finger & wrist \\", r"\midrule"]
+    for m, n in P_ROWS.items():
+        w = ["---"] * 2 if m == "raw" else [f"{(u[m] > u['raw']).sum()}/{len(u)}" for u in (F, W)]
+        L.append((r"\midrule " if m in ("cnn", "paw_intervals") else "") + n + " & " + " & ".join([bold(med[k, m], min(med[k, q] for q in P_ROWS), "{:.1f}") for k in ("sit", "walk", "run")] + w) + r" \\")
+    return "\n".join(L + [r"\bottomrule", r"\end{tabular}"])
+
+
 def point_numbers(S, P, d, p):
     b, a = S.e["rmssd"]["raw"], S.e["rmssd"]["paw_full_cv"]
     o = [f"\nWHO GETS WORSE with the full filter: {100 * (a > b).mean():.0f}% of patients; {100 * (a > b)[b <= 10].mean():.0f}% of the {(b <= 10).sum()} with an uncorrected error of at most 10%", "\nSTEEPEST UPSTROKE"]
+    A = by_activity(p)
+    for k in ("sit", "walk", "run"):
+        o.append(f"  finger clip, {k} ({A[k, 'raw'].notna().sum()}): " + ", ".join(f"{m} {A[k, m].median():.1f} (p against median-3 {paired(A[k, m], A[k, 'median3']):.2g}, uncorrected {paired(A[k, m], A[k, 'raw']):.2g})" for m in P_ROWS))
     for s, v in P.items():
         for n, x in zip(("at the upstroke", "there over the same beats"), v[1:]):
             g = np.random.default_rng(0).integers(0, len(x), (2000, len(x)))
@@ -329,6 +349,7 @@ def main():
     p = pd.read_csv(R / "scores_points.csv.gz", low_memory=False)
     P = point_errors(d, p)
     (a.out / "points.tex").write_text(table_points(P))
+    (a.out / "activity.tex").write_text(table_activity(by_activity(p), P))
     t = numbers(S, W, d) + "\n" + point_numbers(S, P, d, p)
     (a.out / "numbers.txt").write_text(t + "\n")
     print(t)
