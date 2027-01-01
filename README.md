@@ -23,9 +23,15 @@ Typical RMSSD error (median, percent of the ECG value) in people who were not us
 | Surgery, 2,977 patients | 85 | 34 | 24 | **17** | 17 |
 | Finger clip at rest and exercising, 22 adults, trained on surgery only | 103 | 24 | 22 | 16 | **10** |
 | Wrist in daily life, 15 adults, trained on surgery only | 141 | 48 | 37 | **26** | 29 |
+| *Pulses timed at their steepest upstroke:* surgery | 90 | 36 | 22 | **16** | 16 |
+| Finger clip | 19 | 14 | **8** | 10 | 12 |
+| Wrist | 82 | 28 | **23** | 26 | 26 |
 
+- **On wearables, time the pulses at the steepest upstroke** and use the filter for pulse times (`upstroke_paw_intervals`). The peak is a poor
+  timing point there; with the upstroke, pulse shape no longer adds anything.
 - In surgery the full filter is slightly better than the CNN (16.7 against 17.5 %, p < 0.001). On the wearables the two do not differ significantly.
 - SDNN is within 3 %. HF power stays about 30 % too large, and LF/HF is not usable.
+- The full filter made RMSSD worse in 14 % of patients, mostly where the uncorrected PPG was already right.
 - RMSSD is right for most people, not for everyone: 95 % of surgical patients lie between 0.5 and 2.4 times the ECG value.
 - In an irregular rhythm the filter for pulse times removes true irregularity (RMSSD error 35 % against 18 % uncorrected, 194 patients). Pulse shape
   largely prevents this (18 %), but where many beats are irregular the uncorrected PPG is better. Atrial fibrillation was not tested as such.
@@ -42,13 +48,13 @@ pip install -e ".[paper]"     # training and all experiments (adds PyTorch, wfdb
 ```bash
 paw predict recording.npz                  # keys ppg, fs
 paw predict recording.csv --fs 100         # column ppg (waveform) or ppg_time_s (pulse times)
-paw predict wrist.npz --polarity as_recorded --gate     # known orientation; reject noisy segments
+paw predict wrist.npz --polarity as_recorded --gate --model pretrained/upstroke_paw_intervals.npz   # wearable: known orientation, reject noisy segments
 ```
 
 ```python
 from paw import PAW, correct_ppg, correct_beats
 
-r = correct_ppg(PAW.load("pretrained/paw_full.npz"), ppg, fs=100)
+r = correct_ppg(PAW.load("pretrained/upstroke_paw_intervals.npz"), ppg, fs=100)   # wearables; monitors: upstroke_paw_full.npz
 r.hrv()                       # HRV from the HRV train (NeuroKit2); r.prv(): without correction
 r.beats                       # per pulse: time_s, deviation_ms, beat_time_s, hrv_ibi_ms, raw_ibi_ms
 r.windows                     # per five minutes: jitter (ms), jitter-to-HRV ratio rho, usable share
@@ -77,7 +83,7 @@ python reproduce.py              # everything from the raw data, about three hou
 | Tables, figures, numbers | `benchmarks/paper.py` |
 
 The CNN and the calibrated linear model come from <https://github.com/joeyuping/PPG-beat-timing-correction>; `results/scores.csv.gz` holds
-their scores. Data (public, not included; folders can be changed in `benchmarks/data.py`):
+their scores, and `results/scores_points.csv.gz` all methods with pulses timed on the upstroke (`PAW_TIMING_POINT=slope` in `prepare_beats.py`). Data (public, not included; folders can be changed in `benchmarks/data.py`):
 
 - **VitalDB** (<https://vitaldb.net>): `python cohorts/download_vitaldb_windows.py`, with `vitaldb==1.6.0`
 - **Pulse Transit Time PPG** v1.1.0 (<https://physionet.org/content/pulse-transit-time-ppg/1.1.0/>) in `data/pulse_transit_time_ppg`

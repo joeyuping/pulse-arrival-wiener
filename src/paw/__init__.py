@@ -8,4 +8,4 @@ from .hrv import hrv_metrics
 from .model import PAW, Parameters
 from .shape import PulseTrain, pulse_landmarks, pulse_train
 
-__version__ = "2.0.0"
+__version__ = "2.1.0"

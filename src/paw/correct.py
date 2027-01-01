@@ -44,13 +44,13 @@ class Result:
         return float(np.nansum(self.beats.hrv_ibi_ms) / 1000 / (t[-1] - t[0])) if len(t) > 1 else 0.0
 
 
-def _correct(model, t_s, landmarks, valid, window_s):
+def _correct(model, t_s, landmarks, valid, window_s, timing_point="peak"):
     n = max(1, int(round((t_s[-1] - t_s[0]) / window_s))) if len(t_s) > 1 else 0
     w = np.clip(np.searchsorted(np.linspace(t_s[0], t_s[-1], n + 1), t_s, side="right") - 1, 0, n - 1) if n else np.zeros(0, int)
     parts, info = [], []
     for k in np.unique(w):
         m = w == k
-        p = pulse_train(t_s[m], {a: v[m] for a, v in landmarks.items()}, valid[m])
+        p = pulse_train(t_s[m], {a: v[m] for a, v in landmarks.items()}, valid[m], timing_point=timing_point)
         if p is None:
             continue
         o = model.run(p)
@@ -62,12 +62,14 @@ def _correct(model, t_s, landmarks, valid, window_s):
     return Result(pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=cols, dtype=float), pd.DataFrame(info), len(t_s))
 
 
-def correct_ppg(model: PAW, ppg, fs: float, ppg_polarity: str = "auto", gate: bool = False, window_s: float = WINDOW_S) -> Result:
+def correct_ppg(model: PAW, ppg, fs: float, ppg_polarity: str = "auto", gate: bool = False, window_s: float = WINDOW_S,
+                timing_point: str | None = None) -> Result:
     """Correct a PPG waveform.
 
     ``ppg_polarity``: "as_recorded" (steep upstroke, systolic peaks up), "inverted", or "auto" (from the skewness of the
     waveform). Set it if you know the sensor: "auto" is wrong for some wrist sensors. ``gate``: also reject pulses in 8-s segments
-    that do not look like a PPG (wrist and motion data). Signals below 250 Hz are interpolated first.
+    that do not look like a PPG (wrist and motion data). Signals below 250 Hz are interpolated first. ``timing_point``:
+    "peak", "half", "slope" or "foot"; by default the one that the filter was trained on.
     """
     x = fill_nans(np.asarray(ppg, float))
     if fs < 250:
@@ -80,7 +82,7 @@ def correct_ppg(model: PAW, ppg, fs: float, ppg_polarity: str = "auto", gate: bo
     if gate:
         v, quality = ppg_beat_quality(-x if pol == "inverted" else x, fs, peaks)
         valid &= np.asarray(v, bool)
-    res = _correct(model, peaks / fs, L, valid, window_s)
+    res = _correct(model, peaks / fs, L, valid, window_s, timing_point or model.timing_point)
     res.quality = quality
     return res
 

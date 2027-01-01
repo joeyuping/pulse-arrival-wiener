@@ -19,9 +19,9 @@ ROOT = Path(__file__).resolve().parent
 OUT, B = ROOT / "reproduced", ROOT / "benchmarks"
 
 
-def run(*cmd):
+def run(*cmd, **extra):
     print("\n>>>", " ".join(map(str, cmd)), flush=True)
-    env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(ROOT / "src"), str(B), os.environ.get("PYTHONPATH", "")]))
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(ROOT / "src"), str(B), os.environ.get("PYTHONPATH", "")]), **extra)
     subprocess.run([sys.executable, *map(str, cmd)], check=True, env=env, cwd=ROOT)
 
 
@@ -41,6 +41,18 @@ def check() -> bool:
         ok &= good
         print(f"{'ok     ' if good else 'MISSING'} {text}")
     return ok
+
+
+def upstroke(res):
+    """The same filters with pulses timed at the steepest upstroke. Scores of the other methods are the published ones."""
+    import pandas as pd
+    beats, est, out = OUT / "beats_slope.npz", OUT / "outputs_slope", OUT / "scores_slope.csv.gz"
+    if not beats.exists():
+        run(B / "prepare_beats.py", beats, PAW_TIMING_POINT="slope")
+    run(B / "train.py", beats, est, "--kinds", "intervals,full", "--protocols", "cv,transfer")
+    run(B / "score.py", beats, est, out)
+    new, old = pd.read_csv(out, low_memory=False).assign(point="slope"), pd.read_csv(ROOT / "results/scores_points.csv.gz", low_memory=False)
+    pd.concat([new, old[(old.point != "slope") | ~old.model.isin(new.model)]]).to_csv(res / "scores_points.csv.gz", index=False)
 
 
 def main():
@@ -68,6 +80,7 @@ def main():
         import pandas as pd
         new, old = (pd.read_csv(p / "scores.csv.gz", low_memory=False) for p in (res, ROOT / "results"))
         pd.concat([new, old[~old.model.isin(new.model)]]).to_csv(res / "scores.csv.gz", index=False)
+    upstroke(res)
     run(B / "theory.py", beats, res / "theory.csv.gz", res / "spectra.csv")
     run(B / "examples.py", beats, res)
     run(B / "extras.py", beats, est, res)

@@ -89,6 +89,15 @@ PRE = __import__("pathlib").Path(__file__).resolve().parents[1] / "pretrained"
 
 
 @pytest.mark.skipif(not (PRE / "paw_full.npz").exists(), reason="no pretrained models")
+def test_upstroke_filters(rec):
+    for kind in ("intervals", "full"):
+        m = PAW.load(PRE / f"upstroke_paw_{kind}.npz")
+        assert m.timing_point == "slope" and PAW.load(PRE / f"paw_{kind}.npz").timing_point == "peak"
+        r, peak = correct_ppg(m, rec["ppg"], rec["fs"]), correct_ppg(m, rec["ppg"], rec["fs"], timing_point="peak")
+        assert abs(r.hrv()["mean_hr_bpm"] - 75) < 1 and r.coverage() > 0.95
+        assert 0.02 < np.median(peak.beats.time_s.to_numpy() - r.beats.time_s.to_numpy()) < 0.3
+
+
 def test_pretrained_models_and_command_line(rec, tmp_path):
     r = correct_ppg(PAW.load(PRE / "paw_full.npz"), rec["ppg"], rec["fs"])
     e = np.sqrt(np.mean(np.diff(np.diff(rec["r"]) * 1000) ** 2))

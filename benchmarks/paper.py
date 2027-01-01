@@ -104,25 +104,45 @@ def table_accuracy(S):
     return "\n".join(L + [r"\bottomrule", r"\end{tabular}"]).replace("& -", "& $-$").replace("$-$--", "---")
 
 
-W_ROWS = (("raw", "Uncorrected PRV"), ("constant", "Constant$^{a}$"), ("median3", "Adaptive median-3"), None, ("cnn_transfer", "CNN, pulse times"),
-          ("cnn_shape_transfer", "CNN, with shape"), ("cal_transfer", "Calibrated linear, pulse times"), ("cal_shape_transfer", "Calibrated linear, with shape"),
-          ("paw_intervals_transfer", r"\paw{}, pulse times"), ("paw_full_transfer", r"\paw{}, full"))
+def typical(d, same=False):
+    """Typical RMSSD error (%) per subject, by method."""
+    x, t = ("rmssd_same", "rmssd_same_ref") if same else ("rmssd", "rmssd_ref")
+    return d.assign(e=(d[x] / d[t] - 1).abs() * 100, model=d.model.str.replace("_surgery$|_transfer$|_cv$", "", regex=True)).groupby(["sub", "model"]).e.median().unstack()
 
 
-def table_wearable(W):
-    (F, f), (G, g) = W["finger clip"], W["wrist"]
-    A = {a: f[f.act == a].groupby("model").e.median() for a in ("sit", "walk", "run")}
-    T = [x.groupby(["sub", "model"]).pos_rms.median().unstack().median() for x in (f, g)]
-    names = [r[0] for r in W_ROWS[4:]]
-    val = {m: [F[m].median(), *(A[a][m] for a in A), G[m].median(), T[0].get(m, np.nan), T[1].get(m, np.nan)] for m in [r[0] for r in W_ROWS if r]}
-    best = [min(val[m][i] for m in names) for i in range(7)]
-    L = [r"\begin{tabular}{@{}lccccccc@{}}", r"\toprule", r" & \multicolumn{5}{c}{RMSSD error (\%)} & \multicolumn{2}{c}{Beat time (ms)} \\", r"\cmidrule(lr){2-6}\cmidrule(l){7-8}",
-         r" & \multicolumn{4}{c}{Finger clip} & Wrist & Finger & Wrist \\", r"\cmidrule(lr){2-5}", r"Method & all & sit & walk & run & & clip & \\", r"\midrule"]
-    for r in W_ROWS:
-        L.append(r"\midrule \multicolumn{8}{@{}l}{\emph{Trained on surgery only}} \\" if r is None else f"{r[1]} & " + " & ".join(
-            "---" if np.isnan(v) else bold(v, best[i], "{:.0f}" if i < 5 else "{:.1f}") if r[0] in names else ("{:.0f}" if i < 5 else "{:.1f}").format(v)
-            for i, v in enumerate(val[r[0]])) + r" \\")
+P_ROWS = {"raw": "Uncorrected PRV", "median3": "Adaptive median-3", "cnn": "CNN, pulse times", "cnn_shape": "CNN, with shape", "cal": "Calibrated linear, pulse times",
+          "cal_shape": "Calibrated linear, with shape", "paw_intervals": r"\paw{}, pulse times only", "paw_full": r"\paw{}, full"}
+
+
+def point_errors(d, p):
+    """Dataset -> errors at the peak, at the steepest upstroke, and there over the same beats."""
+    k = d.model.str.fullmatch(r"raw|median3|(cnn|cal)(_shape)?_(surgery|transfer)|paw_(intervals|full)_(cv|transfer)")
+    d, p = d[k.fillna(False).astype(bool)], p[p.point == "slope"]
+    d = d[(d.set == "surgery") | ~d.model.str.endswith("_surgery")]
+    return {s: [typical(d[d.set == s]), typical(p[p.set == s]), typical(p[p.set == s], same=True)] for s in ("surgery", "finger clip", "wrist")}
+
+
+def table_points(P):
+    med = {s: [x.median() for x in v] for s, v in P.items()}
+    L = [r"\begin{tabular}{@{}lccccccccc@{}}", r"\toprule", r" & \multicolumn{3}{c}{Surgery (cross-validated)} & \multicolumn{3}{c}{Finger clip} & \multicolumn{3}{c@{}}{Wrist} \\",
+         r"\cmidrule(lr){2-4}\cmidrule(lr){5-7}\cmidrule(l){8-10}", "Method" + r" & Peak & Upstroke & same beats" * 3 + r" \\", r"\midrule"]
+    names = list(P_ROWS)[2:]
+    for m, n in P_ROWS.items():
+        L.append((r"\midrule " if m in ("cnn", "paw_intervals") else "") + n + " & " + " & ".join(
+            bold(med[s][i][m], min(med[s][i][q] for q in names), "{:.1f}") if m in names else f"{med[s][i][m]:.1f}" for s in P for i in range(3)) + r" \\")
     return "\n".join(L + [r"\bottomrule", r"\end{tabular}"])
+
+
+def point_numbers(S, P):
+    b, a = S.e["rmssd"]["raw"], S.e["rmssd"]["paw_full_cv"]
+    o = [f"\nWHO GETS WORSE with the full filter: {100 * (a > b).mean():.0f}% of patients; {100 * (a > b)[b <= 10].mean():.0f}% of the {(b <= 10).sum()} with an uncorrected error of at most 10%", "\nSTEEPEST UPSTROKE"]
+    for s, v in P.items():
+        for n, x in zip(("at the upstroke", "there over the same beats"), v[1:]):
+            g = np.random.default_rng(0).integers(0, len(x), (2000, len(x)))
+            o.append(f"  {s}, {n}: " + ", ".join("{} {:.1f} ({:.1f}-{:.1f})".format(m, x[m].median(), *np.nanpercentile(np.nanmedian(x[m].to_numpy()[g], 1), [2.5, 97.5])) for m in P_ROWS))
+            o.append("    p: " + ", ".join(f"{i} against {j} {paired(x[i], x[j]):.2g}" for i, j in (("paw_full", "median3"), ("paw_intervals", "median3"), ("paw_full", "paw_intervals"), ("paw_full", "cnn_shape"))))
+        o.append("    upstroke against peak, p: " + ", ".join(f"{m} {paired(v[1][m], v[0][m]):.2g}" for m in P_ROWS))
+    return "\n".join(o)
 
 
 def numbers(S, W, d) -> str:
@@ -304,8 +324,9 @@ def main():
     d = pd.read_csv(R / "scores.csv.gz", low_memory=False)
     S, W = Surgery(d), {s: wearable(d, s) for s in ("finger clip", "wrist")}
     (a.out / "accuracy.tex").write_text(table_accuracy(S))
-    (a.out / "wearable.tex").write_text(table_wearable(W))
-    t = numbers(S, W, d)
+    P = point_errors(d, pd.read_csv(R / "scores_points.csv.gz", low_memory=False))
+    (a.out / "points.tex").write_text(table_points(P))
+    t = numbers(S, W, d) + "\n" + point_numbers(S, P)
     (a.out / "numbers.txt").write_text(t + "\n")
     print(t)
     plt = style()
