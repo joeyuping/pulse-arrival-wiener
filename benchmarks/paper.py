@@ -133,7 +133,7 @@ def table_points(P):
     return "\n".join(L + [r"\bottomrule", r"\end{tabular}"])
 
 
-def point_numbers(S, P):
+def point_numbers(S, P, d, p):
     b, a = S.e["rmssd"]["raw"], S.e["rmssd"]["paw_full_cv"]
     o = [f"\nWHO GETS WORSE with the full filter: {100 * (a > b).mean():.0f}% of patients; {100 * (a > b)[b <= 10].mean():.0f}% of the {(b <= 10).sum()} with an uncorrected error of at most 10%", "\nSTEEPEST UPSTROKE"]
     for s, v in P.items():
@@ -142,6 +142,8 @@ def point_numbers(S, P):
             o.append(f"  {s}, {n}: " + ", ".join("{} {:.1f} ({:.1f}-{:.1f})".format(m, x[m].median(), *np.nanpercentile(np.nanmedian(x[m].to_numpy()[g], 1), [2.5, 97.5])) for m in P_ROWS))
             o.append("    p: " + ", ".join(f"{i} against {j} {paired(x[i], x[j]):.2g}" for i, j in (("paw_full", "median3"), ("paw_intervals", "median3"), ("paw_full", "paw_intervals"), ("paw_full", "cnn_shape"))))
         o.append("    upstroke against peak, p: " + ", ".join(f"{m} {paired(v[1][m], v[0][m]):.2g}" for m in P_ROWS))
+        a, b = (x[(x.set == s) & (x.model == "raw") & (x.get("point", "slope") == "slope")].groupby("sub").pos_rms.median() for x in (d, p))
+        o.append(f"    beat-time error of the uncorrected PPG: peak {a.median():.1f}, upstroke {b.median():.1f} ms, p {paired(b.reindex(a.index), a):.2g}")
     return "\n".join(o)
 
 
@@ -324,9 +326,10 @@ def main():
     d = pd.read_csv(R / "scores.csv.gz", low_memory=False)
     S, W = Surgery(d), {s: wearable(d, s) for s in ("finger clip", "wrist")}
     (a.out / "accuracy.tex").write_text(table_accuracy(S))
-    P = point_errors(d, pd.read_csv(R / "scores_points.csv.gz", low_memory=False))
+    p = pd.read_csv(R / "scores_points.csv.gz", low_memory=False)
+    P = point_errors(d, p)
     (a.out / "points.tex").write_text(table_points(P))
-    t = numbers(S, W, d) + "\n" + point_numbers(S, P)
+    t = numbers(S, W, d) + "\n" + point_numbers(S, P, d, p)
     (a.out / "numbers.txt").write_text(t + "\n")
     print(t)
     plt = style()
